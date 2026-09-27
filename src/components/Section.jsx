@@ -2,6 +2,7 @@ import { memo, useEffect, useRef } from 'react';
 import gsap from 'gsap';
 import ContentCloud from './ContentCloud.jsx';
 import Work from './Work.jsx';
+import { NAV } from '../scene/scrollNav.js';
 import SocialOrbs from './SocialOrbs.jsx';
 import { POKE_LINES } from '../content/sections.js';
 
@@ -397,11 +398,9 @@ function Section({ scene, index, isActive, near, data, mobile, progressRef, acti
       if (m) {
         const P = progressRef.current;
         const now = performance.now() / 1000;
-        // fully snapped/settled into this section — also held off during the
-        // cinematic camera dive, whose scroll position settles (and
-        // Math.round(P) flips) well before the camera actually arrives, so
-        // bubbles don't silently advance behind the still-hidden layer
-        const atSection = Math.round(P) === index && !scene.controls.diveActive;
+        // inside this section's hold zone — its copy is fully in and the
+        // creatures have arrived, so the conversation can run
+        const atSection = Math.abs(P - index) <= NAV.HOLD;
         if (atSection && !wasActive) {
           // (re)start the conversation fresh from its first line on arrival —
           // also undo any DOM reordering a previous loop pass left behind, so

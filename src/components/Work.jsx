@@ -4,52 +4,33 @@ import { inCategory, isWip } from '../content/projects.js';
 import ProjectRail from './ProjectRail.jsx';
 import ProjectPanel from './ProjectPanel.jsx';
 
-const REDUCE =
-  typeof window !== 'undefined' &&
-  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-// A flick has an inertia tail of dozens of wheel events; without a lock one
-// gesture would run the whole lineup. Slightly shorter than the slide itself so
-// a deliberate second flick still feels immediate.
-const STEP_LOCK_MS = 620;
-
 /**
  * The `work` section's brain.
  *
- * Owns the two pieces of state everything else in the section reads — which
- * category is filtered to, and which project inside that filtered list is
- * selected — and pushes both down into the 3D lineup:
+ * Owns the category filter and pushes the filtered list into the 3D lineup:
  *
- *   scene.setProjectOrbs(list)   one orb per project (built once per catalog)
- *   scene.setLineupOrder(ids)    which orbs are strung on the arc, in order
- *   controls.projectP            fractional slot index, TWEENED so the whole
- *                                arc slides between projects instead of jumping
+ *   scene.setOrbs(list)          one orb per project (built once per catalog)
+ *   scene.setOrbOrder(ids)       which orbs are strung on the arc, in order
  *
- * Selection is deliberately tweened on the scene's control rather than driven
- * from React state per frame: the orbs are re-laid-out every frame from that
- * one number, so a GSAP tween on it is the entire transition.
- *
- * It also owns the section's gesture contract (scene.workNav): inside `work` a
- * flick steps through the lineup, and only a flick at either end of the list
- * falls through to Stage's section move.
+ * The lineup's position is NOT owned here. Each project is a station on the
+ * page's scroll track (see scene/scrollNav.js), so scrolling walks the list
+ * and walks straight out of either end; Stage writes the fractional
+ * controls.projectP every frame. This component only tells the track how many
+ * projects there are, asks it to go to one (rail, orb click), and reads back
+ * which one is current for the rail and labels.
  *
  * @param {object}  props.scene
  * @param {{projects: object[], categories: string[]}} props.catalog
- * @param {boolean} props.isActive  the work section is the snapped-to one
+ * @param {boolean} props.isActive  the work section is the one being headed to
  */
 export default function Work({ scene, catalog, isActive, mobile }) {
   const [category, setCategory] = useState('All');
   const [index, setIndex] = useState(0);
   const [openId, setOpenId] = useState(null); // project whose case study is open
-  const tweenRef = useRef(null);
   const labelsRef = useRef(null);
 
   const projects = catalog.projects;
   const visible = projects.filter((p) => inCategory(p, category));
-  // the gesture handler is registered once but must see today's list/index
-  const navRef = useRef({ index: 0, count: 0, lockUntil: 0 });
-  navRef.current.index = index;
-  navRef.current.count = visible.length;
 
   // build one orb per project — only when the catalog itself changes, not on
   // every filter change (filtering just re-strings which orbs are on the arc)
@@ -75,61 +56,34 @@ export default function Work({ scene, catalog, isActive, mobile }) {
     scene.setOrbOrder('work', visible.map((p) => p.id));
   }, [scene, category, projects]);
 
-  // a different list makes the old index meaningless — start over at the top
+  // the track needs one station per visible project; a new filter starts the
+  // lineup over at its first project
+  const firstRun = useRef(true);
   useEffect(() => {
-    setIndex(0);
-  }, [category]);
+    if (!scene || !scene.nav) return;
+    scene.nav.setWorkCount(visible.length);
+    if (firstRun.current) firstRun.current = false;
+    else scene.nav.toWorkItem(0);
+  }, [scene, category, projects]);
 
-  // Arriving from BELOW (scrolling up out of `more`) should land on the last
-  // project, so continuing the same gesture keeps walking the list backwards
-  // instead of jumping to its start.
-  useEffect(() => {
-    if (!isActive || !scene) return;
-    const dir = scene.controls.sectionDir ?? 1;
-    setIndex(dir < 0 ? Math.max(0, visible.length - 1) : 0);
-  }, [isActive, scene]);
-
-  // the actual lineup movement: tween the scene's fractional slot index
+  // follow the scrubbed lineup position — only re-render when the nearest
+  // project actually changes
   useEffect(() => {
     if (!scene) return undefined;
-    if (tweenRef.current) tweenRef.current.kill();
-    tweenRef.current = gsap.to(scene.controls, {
-      projectP: index,
-      duration: REDUCE ? 0.2 : 0.85,
-      ease: 'power3.out',
-      overwrite: 'auto',
-    });
-    return undefined;
-  }, [scene, index]);
-
-  const select = useCallback(
-    (i) => setIndex((prev) => {
-      const next = Math.max(0, Math.min(navRef.current.count - 1, i));
-      return next === prev ? prev : next;
-    }),
-    [],
-  );
-
-  // gesture contract with Stage: returns true when the flick was spent inside
-  // the lineup, false at either end so the section move happens instead
-  useEffect(() => {
-    if (!scene) return undefined;
-    scene.workNav = {
-      step: (dir) => {
-        const nav = navRef.current;
-        const next = nav.index + dir;
-        if (next < 0 || next > nav.count - 1) return false;
-        const now = performance.now();
-        if (now < nav.lockUntil) return true; // still riding the last flick — swallow, don't advance
-        nav.lockUntil = now + STEP_LOCK_MS;
-        setIndex(next);
-        return true;
-      },
+    let last = -1;
+    const follow = () => {
+      const i = Math.round(scene.controls.projectP || 0);
+      if (i !== last) {
+        last = i;
+        setIndex(i);
+      }
     };
-    return () => {
-      delete scene.workNav;
-    };
+    gsap.ticker.add(follow);
+    follow();
+    return () => gsap.ticker.remove(follow);
   }, [scene]);
+
+  const select = useCallback((i) => scene?.nav?.toWorkItem(i), [scene]);
 
   // Clicking an orb selects it and opens its case study — except for a
   // work-in-progress, which has nothing written yet: it still selects (so you

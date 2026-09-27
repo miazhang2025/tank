@@ -135,11 +135,7 @@ export default function ProjectPanel({ project, scene, onClose }) {
         ✕
       </button>
 
-      {/* data-lenis-prevent: a stopped Lenis doesn't merely ignore wheel
-          events, it preventDefault()s them to keep the page frozen — which
-          would freeze this panel's own scrolling too. The attribute is Lenis's
-          escape hatch for exactly this: a nested scroller it must not touch. */}
-      <div className="panel-scroll" ref={scrollRef} data-lenis-prevent>
+      <div className="panel-scroll" ref={scrollRef}>
         <header className="panel-head">
           <h2 className="panel-title">{project.title}</h2>
           {project.tagline && <p className="panel-tagline">{project.tagline}</p>}

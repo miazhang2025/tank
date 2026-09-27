@@ -78,18 +78,24 @@ export function createAquarium(container, opts = {}) {
     camFollow: STAGE.main.camFollow ?? 0.72, // 0..1 how much the look-at target follows camY (1 = no dive tilt)
     focusDist: FOCUS_DIST, // view-space depth of the focal plane (creatures + mouse bubbles)
     activeSection: 'main', // nearest section id, kept in sync by Stage.jsx on scroll
+    inTransit: false, // true while between two sections — section-keyed extras hold off until arrival
     activeProject: null, // selected project id while in `work` — drives the per-project creature beats
     lineupAnchor: null, // `work`'s project-orb arc {sx,sy,spread,bend,depth} — set by Stage.jsx (breakpoint-aware), null elsewhere
     lineupHidden: false, // true while a case study is open — the lineup fades back to leave the frame to it
     bigTitle: null, // {text, sx, sy, h} for the in-scene title behind the creatures — set by Stage.jsx
-    projectP: 0, // fractional slot index into the lineup (tweened by the work UI)
+    projectP: 0, // fractional slot index into the lineup (scrubbed by Stage's scroll track)
     socialAnchor: null, // `more`'s social-link cluster {sx,sy,spread,depth,scale} — set by Stage.jsx, null elsewhere
     envR: _envR0, envG: _envG0, envB: _envB0, // per-stage environment/fog tint (0..1 channels)
     stageLight: STAGE.main.stageLight ?? 0, // 0..1 "lit stage" mood: dimmer + overhead spotlight
     deepGlow: STAGE.main.deepGlow ?? 0, // 0..1 pale light pool below the stage depth (see choreography.js)
     creatures: {
-      axolotl: { sx: STAGE.main.axolotl.sx, sy: STAGE.main.axolotl.sy, scale: 1, opacity: 1 },
-      octopus: { sx: STAGE.main.octopus.sx, sy: STAGE.main.octopus.sy, scale: 0.8, opacity: 1 },
+      // Choreography channels Stage scrubs between sections (all neutral at rest):
+      //   spin   extra yaw (radians) on top of facing the camera — a turn on the spot
+      //   pitch  head down (+) / up (−), radians — a nose-down dive
+      //   tilt   lean in the screen plane (+ = counter-clockwise), radians
+      //   zoom   size multiplier on top of `scale` — swimming up to the glass
+      axolotl: { sx: STAGE.main.axolotl.sx, sy: STAGE.main.axolotl.sy, scale: 1, opacity: 1, spin: 0, pitch: 0, tilt: 0, zoom: 1 },
+      octopus: { sx: STAGE.main.octopus.sx, sy: STAGE.main.octopus.sy, scale: 0.8, opacity: 1, spin: 0, pitch: 0, tilt: 0, zoom: 1 },
     },
   };
   // screen-space anchor (CSS px) above each creature's head — DOM bubbles read this each frame.
@@ -985,7 +991,7 @@ export function createAquarium(container, opts = {}) {
       // DOF band reads it as soft. Push the creature back along its view ray by
       // half its view-facing depth so the front (face) sits exactly on the plane,
       // and scale up by the same ratio so its on-screen size is unchanged.
-      const S = st.norm * CREATURE_HEIGHT * cc.scale;
+      const S = st.norm * CREATURE_HEIGHT * cc.scale * cc.zoom;
       const cy = Math.cos(st.yaw),
         sny = Math.sin(st.yaw);
       const hx = 0.5 * st.size.x * S,
@@ -1104,13 +1110,13 @@ export function createAquarium(container, opts = {}) {
       }
       st.obj.position.set(st.base.x + hitX, st.base.y + bob, st.base.z);
       st.obj.scale.setScalar(S * sizeComp);
-      st.obj.rotation.z = st.roll + hitRoll; // screen-z flip (+ hit wobble)
+      st.obj.rotation.z = st.roll + hitRoll + cc.tilt; // screen-z flip (+ hit wobble, choreographed lean)
       const yawNow = id === 'octopus' && attackFX.phase !== 'idle' ? attackFX.currentYaw : st.yaw;
       const centerYaw = id === 'axolotl' ? AXOLOTL_FACE_CENTER_YAW * st.facePan.value : 0;
       if (st.inner)
         st.inner.rotation.set(
-          st.gazePitch,
-          yawNow + centerYaw + st.gazeYaw + Math.sin(t * 0.6 + st.phase) * 0.1,
+          st.gazePitch + cc.pitch,
+          yawNow + centerYaw + st.gazeYaw + Math.sin(t * 0.6 + st.phase) * 0.1 + cc.spin,
           0,
         );
       for (const m of st.mats) m.uniforms.uOpacity.value = cc.opacity;
@@ -1594,9 +1600,9 @@ export function createAquarium(container, opts = {}) {
   const _btRes = new THREE.Vector2();
   let lastBigCfg = null; // the placement the title is still fading out at
   function updateBigTitle(dt) {
-    // held off during a dive for the same reason as everything else keyed to a
-    // section: activeSection flips at the scroll crossing, not on arrival
-    const on = !!controls.bigTitle && !controls.diveActive;
+    // held off while travelling between sections, same as everything else
+    // keyed to one: activeSection flips mid-crossing, not on arrival
+    const on = !!controls.bigTitle && !controls.inTransit;
     if (controls.bigTitle) lastBigCfg = controls.bigTitle;
     // Leaving the section clears the config, but the title still needs its
     // placement for the frames it takes to fade — and, more to the point, the
@@ -1950,10 +1956,9 @@ export function createAquarium(container, opts = {}) {
   const _owp = new THREE.Vector3();
   function stepOrbGroup(group, t, dt) {
     const live = group.getAnchor();
-    // held off during the cinematic dive for the same reason as the chat
-    // bubbles: activeSection flips at the scroll crossing, well before the
-    // camera has actually arrived
-    const on = !!live && !controls.diveActive && group.orbs.length > 0;
+    // held off while travelling between sections: activeSection flips
+    // mid-crossing, well before the camera has actually arrived
+    const on = !!live && !controls.inTransit && group.orbs.length > 0;
     if (live) group.lastAnchor = live;
     // Leaving the section clears the anchor immediately, but the orbs still
     // need somewhere to be for the handful of frames they take to fade out —
@@ -2426,7 +2431,7 @@ export function createAquarium(container, opts = {}) {
     // cutting at the boundary; held at 0 until the intro camera drop settles
     // so the loader's "Enter" click can't knock the glass.
     const mainOn =
-      controls.activeSection === 'main' && !controls.diveActive && controls.introY < 0.05 ? 1 : 0;
+      controls.activeSection === 'main' && !controls.inTransit && controls.introY < 0.05 ? 1 : 0;
     mainAmt += (mainOn - mainAmt) * Math.min(1, dt * 6);
 
     // --- camera first: intro drop (top→bottom) + scroll-driven z + idle drift ---

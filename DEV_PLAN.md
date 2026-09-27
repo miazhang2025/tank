@@ -344,6 +344,33 @@ Everything below is **generated from the real data** by the `creche-seo` plugin 
 - One URL, no per-project routes, no prerender. Per-project URLs + a prerender pass
   is the biggest remaining SEO win and is an architecture change, not a metadata one.
 
+## Scroll rework — scrubbed choreography, minimal snap (2026-09-26)
+Replaced one-gesture-one-section paging (Observer + Lenis `scrollTo` + a 1.6s
+self-playing dive tween) — testers found it awkward. A first pass (short scroll per
+section + directional snap) still read as jumping between sections, so the model is
+now: scroll position = choreography position, 1:1.
+
+- [x] `src/scene/scrollNav.js` — one track position; wheel/touch move it 1:1 (~7 notches
+      or ~0.9 screen of finger per section), a spring only melts wheel notches.
+      Snap only when a stop lands just short of a hold zone (within SNAP_REACH);
+      a real mid-journey stop stays put. Feel constants in its `NAV` table.
+- [x] Per-crossing scroll length (`length` in CROSSINGS): main→about 1.5, about→work 3.6,
+      work→more 3.
+- [x] Multi-waypoint routes (`via`, arc-length-even spline) + scrubbed body `spin`
+      (`controls.creatures.*.spin`): work→more loops in open water, turns, then lands.
+- [x] Scrubbed pose keyframes (`pose`: pitch / tilt / zoom → `controls.creatures.*`):
+      about→work looks down, dives nose-first leaning into the turn, swoops up to the
+      glass mid-screen, levels out and lands.
+- [x] Crossings are authored (`CROSSINGS` in choreography.js): each lead swims a curved
+      path in its own staggered window; camera/mood run the whole crossing; copy fades
+      out early / in late and drifts with the scroll (`--drift` parallax).
+- [x] `work` projects are stations on the same track (lineup scrubs; walk out either end).
+- [x] Removed Lenis / ScrollTrigger / Observer / `.scroll-spacer`; body doesn't scroll.
+- [x] Keys (arrows = station, PgUp/PgDn/Space = section, Home/End), sidebar, hint, knock.
+- [ ] Tune `NAV` + `CROSSINGS` on real hardware (Windows mouse, Mac trackpad, phones).
+- [ ] Lineup orbs only appear once inside the hold zone — consider fading them in with
+      the work layer instead.
+
 ## E. How to feed in your content (after framework)
 - **Dialogue / copy:** edit `src/content/sections.js` (each section's `chat[]`, `content.heading/body/button`). Width is fixed, height auto — just write text.
 - **Models:** drop GLBs in `public/models/` (current: `axolotl.glb`, `octopus.glb`, fish `red.glb` + `white fish.glb`). Creature front-facing yaws live in `createAquarium.js` (axolotl π/4, octopus 3π/4) — re-tune via `?ay=&oy=` if you swap models.

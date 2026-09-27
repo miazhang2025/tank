@@ -1,6 +1,5 @@
 /* display face: local single-weight OTF (public/Quedami.otf) — all headings.
-   font-display: swap so headings render in the fallback until it decodes;
-   Stage.jsx refreshes ScrollTrigger once fonts land. */
+   font-display: swap so headings render in the fallback until it decodes. */
 @font-face {
   font-family: "Quedami";
   src: url("/Quedami.otf") format("opentype");
@@ -74,7 +73,11 @@ html,
 body {
   margin: 0;
   background: #0a2c2e;
-  overflow-x: hidden;
+  /* no native page scroll: Stage's scroll track drives everything, and the
+     only scroller left is the case study panel */
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 /* the UA default ::selection is translucent, so it blends with whatever's
    underneath it — over the pink/peach bubble art that reads as a muted
@@ -85,7 +88,6 @@ body {
   background: rgba(20, 46, 66, 0.92);
   color: var(--c-cream);
 }
-/* #root is in normal flow so the scroll spacer can create page height */
 #root {
   position: relative;
 }
@@ -98,13 +100,7 @@ canvas {
   display: block;
 }
 
-/* ---------- scroll spacer + fixed content stage ---------- */
-.scroll-spacer {
-  position: relative;
-  width: 100%;
-  z-index: 0;
-  pointer-events: none;
-}
+/* ---------- fixed content stage ---------- */
 .stage {
   position: fixed;
   inset: 0;
@@ -117,6 +113,15 @@ canvas {
   opacity: 0;
   visibility: hidden;
   will-change: opacity;
+}
+/* scroll parallax: Stage writes --drift on each layer as the page scrubs, so a
+   section's copy slides with the hand instead of just fading. The individual
+   `translate` property composes with the entrance tweens' own transforms.
+   Chat bubbles are NOT in this list — they're pinned to the creatures. */
+.section-title,
+.about-block,
+.content-cloud {
+  translate: 0 var(--drift, 0px);
 }
 .wordmark {
   position: fixed;

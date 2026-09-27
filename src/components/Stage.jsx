@@ -1,43 +1,112 @@
 import { useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { Observer } from 'gsap/Observer';
-import Lenis from 'lenis';
 import { SECTIONS, WORDMARK } from '../content/sections.js';
-import { STAGE, STAGE_MOBILE, STAGE_ORDER } from '../scene/choreography.js';
+import {
+  STAGE,
+  STAGE_MOBILE,
+  STAGE_ORDER,
+  CROSSINGS,
+  CROSSINGS_MOBILE,
+} from '../scene/choreography.js';
+import { createScrollNav, NAV } from '../scene/scrollNav.js';
 import Section from './Section.jsx';
 import DiveHint from './DiveHint.jsx';
 
-gsap.registerPlugin(ScrollTrigger, Observer);
-
-// One flick/swipe carries exactly one section, as a single continuous move.
-// Free-scrolling the wheel only ever nudged the page a fraction of a section
-// and left the rest to the snap, so every gesture read as two separate motions
-// — a short jab, then a second lurch — which is what made it feel choppy no
-// matter how the snap itself was tuned. Nothing "corrects" the position now:
-// the gesture goes straight to the destination, so there is only one motion.
-const SECTION_TRAVEL = 0.9; // seconds for a full one-section move
-// Even-paced: symmetric accel/decel with no long tail, so the middle of the
-// journey (where the eye actually is) runs at a near-constant speed instead of
-// sprinting and coasting.
-const easeInOutQuad = (x) => (x < 0.5 ? 2 * x * x : 1 - ((-2 * x + 2) * (-2 * x + 2)) / 2);
-
-// Mobile browsers resize the viewport every time the address bar shows/hides
-// mid-scroll; by default that triggers a full (expensive) ScrollTrigger
-// refresh + snap recalculation, which reads as a hitch. Our layout is pure
-// vh/fixed overlays, so skipping those refreshes is safe — real orientation/
-// breakpoint changes still refresh via the matchMedia listener below.
-ScrollTrigger.config({ ignoreMobileResize: true });
-
 const lerp = (a, b, t) => a + (b - a) * t;
+const clamp01 = (t) => (t < 0 ? 0 : t > 1 ? 1 : t);
+const smoothstep = (t) => t * t * (3 - 2 * t);
 const N = STAGE_ORDER.length;
+
+// Everything between two sections is a function of f, the fraction of the
+// way across (0 = at the first, 1 = at the second), and the scroll sets f
+// directly — so each crossing is one continuous piece of choreography the
+// visitor scrubs through, not a transition that plays once a threshold trips.
+//
+//   camera + mood   the whole crossing, mostly eased but with a linear share
+//                   so even the hold zones at either end still drift under
+//                   the hand (the page never feels frozen)
+//   the two leads   each swims a curved path (CROSSINGS in choreography.js) in
+//                   its own window: the lead over the first ~2/3, the other
+//                   over the last ~2/3, so they set off and arrive staggered
+//   section copy    fades out early, fades in late — the middle third belongs
+//                   to the tank and the creatures alone — and drifts with the
+//                   scroll the whole time (DRIFT) so text moves under the hand
+const CAM_LINEAR = 0.35;
+const CREATURE_WINDOW = { lead: [0.06, 0.72], follow: [0.24, 0.9] };
+const FADE_OUT = [NAV.HOLD, NAV.HOLD + 0.22];
+const FADE_IN = [1 - NAV.HOLD - 0.22, 1 - NAV.HOLD];
+const DRIFT = 0.16; // copy parallax, in viewport heights per section of scroll
+// |P − station| beyond this counts as "travelling": section-keyed extras
+// (orbs, the big title, bubbles, pokes) hold off until arrival
+const TRANSIT = NAV.HOLD;
+
+const windowed = (f, [a, b]) => smoothstep(clamp01((f - a) / (b - a)));
+// quadratic Bézier from p0 to p2 through control c
+const bez = (p0, c, p2, t) => {
+  const u = 1 - t;
+  return u * u * p0 + 2 * u * t * c + t * t * p2;
+};
+
+// A `via` route: a Catmull-Rom spline through [from, …via, to], resampled by
+// arc length so the swim runs at an even pace however unevenly the waypoints
+// are spaced. Built once per route (each route object only ever sits between
+// the same two anchors, so the route object itself is the cache key).
+const PATH_SAMPLES = 120;
+const _paths = new WeakMap();
+const buildPath = (pts) => {
+  const seg = pts.length - 1;
+  const out = [];
+  let len = 0;
+  let px = 0;
+  let py = 0;
+  for (let n = 0; n <= PATH_SAMPLES; n++) {
+    const u = (n / PATH_SAMPLES) * seg;
+    const i = Math.min(seg - 1, Math.floor(u));
+    const t = u - i;
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(seg, i + 2)];
+    const cr = (a, b, c, d) =>
+      0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t * t * t);
+    const x = cr(p0[0], p1[0], p2[0], p3[0]);
+    const y = cr(p0[1], p1[1], p2[1], p3[1]);
+    if (n) len += Math.hypot(x - px, y - py);
+    out.push([x, y, len]);
+    px = x;
+    py = y;
+  }
+  return out;
+};
+// `pose` keyframes [[f, {pitch, tilt, zoom}], …] → the eased pose at f
+const POSE_NEUTRAL = { pitch: 0, tilt: 0, zoom: 1 };
+const poseAt = (keys, f, field) => {
+  const val = (k) => k[1][field] ?? POSE_NEUTRAL[field];
+  if (f <= keys[0][0]) return val(keys[0]);
+  for (let n = 1; n < keys.length; n++) {
+    if (f <= keys[n][0]) {
+      const w = smoothstep((f - keys[n - 1][0]) / (keys[n][0] - keys[n - 1][0]));
+      return lerp(val(keys[n - 1]), val(keys[n]), w);
+    }
+  }
+  return val(keys[keys.length - 1]);
+};
+const pathAt = (path, t) => {
+  const L = path[path.length - 1][2] * t;
+  let k = 1;
+  while (k < path.length - 1 && path[k][2] < L) k++;
+  const [x0, y0, l0] = path[k - 1];
+  const [x1, y1, l1] = path[k];
+  const w = l1 > l0 ? (L - l0) / (l1 - l0) : 0;
+  return [x0 + (x1 - x0) * w, y0 + (y1 - y0) * w];
+};
+
 // fallback environment tint for stages that don't override it (matches the
 // base FOG_COLOR baked into createAquarium.js) — unpacked to 0..1 channels so
-// both the scroll-scrubbed lerp and the GSAP dive-tween can drive plain
-// numbers (controls.envR/envG/envB) rather than fighting over a packed hex.
+// the scrubbed lerp drives plain numbers (controls.envR/envG/envB)
 const DEFAULT_ENV = 0x0e3a3c;
-// memoised: the follower calls this four times a frame for the same handful of
-// authored stage colours, and each miss allocated a fresh array for the GC
+// memoised: called several times a frame for the same handful of authored
+// stage colours, and each miss allocated a fresh array for the GC
 const _rgbCache = new Map();
 const hexToRgb01 = (hex) => {
   let v = _rgbCache.get(hex);
@@ -49,36 +118,32 @@ const hexToRgb01 = (hex) => {
 };
 
 /**
- * Owns the scroll backbone: a tall spacer creates page height, Lenis smooths the
- * scroll, and one snap ScrollTrigger reports progress. Progress is mapped to a
- * fractional section index (0…N-1) and used to (a) interpolate the camera-z +
- * creature screen anchors on the live scene and (b) cross-fade the section
- * layers. Phase 4 fills each `.section-layer` with bubbles/clouds.
+ * Owns the page's motion: scrollNav turns input into one spring-smoothed track
+ * position, and every frame that position is mapped to a fractional section
+ * index P (0…N-1) plus the work lineup's fractional project index. From those
+ * two numbers alone it (a) interpolates camera / creatures / mood on the live
+ * scene and (b) cross-fades the section layers. There is no native page scroll.
  *
  * @param {object}  props.scene    live scene instance ({ controls, … })
  * @param {boolean} props.active   enable scrolling (true once the intro settles)
  * @param {object}  props.catalog  { projects, categories } from creche-projects.json
  */
 export default function Stage({ scene, active, catalog }) {
-  const spacerRef = useRef(null);
   const layerRefs = useRef([]);
-  const lenisRef = useRef(null);
-  const activeRef = useRef(0);
-  const canScrollRef = useRef(false); // gestures are inert until the intro settles
+  const navRef = useRef(null);
   const progressRef = useRef(0); // continuous fractional section index (drives bubble reveal)
   const [activeIndex, setActiveIndex] = useState(0);
   const [mobile, setMobile] = useState(
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 768px)').matches : false,
   );
-  const mobileRef = useRef(mobile); // read inside the scroll loop without re-binding it
+  const mobileRef = useRef(mobile); // read inside the frame loop without re-binding it
 
-  // track the mobile breakpoint and refresh ScrollTrigger on layout change
+  // track the mobile breakpoint
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 768px)');
     const onChange = () => {
       mobileRef.current = mq.matches;
       setMobile(mq.matches);
-      ScrollTrigger.refresh();
     };
     mobileRef.current = mq.matches;
     mq.addEventListener('change', onChange);
@@ -88,463 +153,170 @@ export default function Stage({ scene, active, catalog }) {
   useEffect(() => {
     if (!scene) return undefined;
 
-    // Lenis is now purely the scroll ANIMATOR — every movement comes from the
-    // gesture-driven lenis.scrollTo below, never from raw wheel deltas. Hence
-    // smoothWheel off: the Observer already swallows the wheel event, and
-    // leaving Lenis's own wheel handling on would have both of them acting on
-    // the same flick.
-    const lenis = new Lenis({ smoothWheel: false });
-    lenisRef.current = lenis;
-    lenis.stop(); // held until the intro settles (active=true)
+    const nav = createScrollNav({
+      order: STAGE_ORDER,
+      workId: 'work',
+      workCount: catalog?.projects?.length || 1,
+      lengths: STAGE_ORDER.slice(0, -1).map(
+        (id, i) => CROSSINGS[`${id}|${STAGE_ORDER[i + 1]}`]?.length ?? 1,
+      ),
+    });
+    navRef.current = nav;
+    scene.nav = nav; // Work drives its lineup through this
+    const c = scene.controls;
 
-    lenis.on('scroll', ScrollTrigger.update);
-    const tickerFn = (time) => lenis.raf(time * 1000);
-    gsap.ticker.add(tickerFn);
-    gsap.ticker.lagSmoothing(0);
-
-    // Each crossing between about↔work↔more plays as a fixed-duration
-    // cinematic dive (camera sinks straight down) instead of the usual
-    // scroll-scrubbed lerp below, so it always reads as the same drop
-    // regardless of scroll speed. diveTween owns camY/creature sx,sy (+ the
-    // stage-light/env-colour/deep-glow mood) while it runs; applyVisual skips
-    // those fields until it completes. The descent never reverses: `more` is
-    // deeper than `work`, it just gets brighter down there (see choreography's
-    // deepGlow).
-    //
-    // The camera leads: it starts sinking immediately and runs the full
-    // duration, while the creatures hold their current screen anchor (they're
-    // camera-relative, so they ride along with the sink without "swimming")
-    // until DIVE_CHARACTER_DELAY in, when they start easing to the new
-    // section's anchor — so the read is "camera dives, then the characters
-    // catch up," not everything moving at once.
-    const DIVE_DURATION = 1.6;
-    const DIVE_CHARACTER_DELAY = 0.6;
-    const DIVE_PAIRS = new Set([
-      'about|work',
-      'work|about',
-      'work|more',
-      'more|work',
-    ]);
-    // This used to guard against real flicker: free wheel scrolling plus an
-    // overshooting snap could cross a boundary back and forth several times,
-    // and committing to a fresh tween on each crossing made the camera jerky.
-    // A gesture is now a single monotonic move to an exact destination, so a
-    // boundary is crossed once and never re-crossed — the debounce is kept
-    // only to coalesce a rapid burst of flicks, and held short because every
-    // millisecond of it is now dead air before the camera starts sinking.
-    const DIVE_DEBOUNCE = 0.05;
-    let diveTween = null;
-    let diveActive = false;
-    let divePendingTimer = null;
-    let divePendingTarget = null; // section id currently queued or in flight
-
-    // Kicks off the actual cinematic tween toward STAGE_ORDER[toIdx]. Reads
-    // scene.controls / the current mobile breakpoint fresh (not whatever was
-    // captured when the crossing was first detected), since the debounce
-    // above may have let a little time pass first.
-    const beginDive = (fromIdx, toIdx) => {
-      divePendingTarget = null;
-      const c = scene.controls;
-      const stage = mobileRef.current ? STAGE_MOBILE : STAGE;
-      const toId = STAGE_ORDER[toIdx];
-      const target = stage[toId];
-      diveActive = true;
-      // Section.jsx's bubble-reveal loop keys off scene.controls.diveActive
-      // too (not just this closure's flag) — it reads live scroll progress
-      // directly, so without this it would start revealing bubbles behind
-      // the still-hidden destination layer while the camera is mid-dive.
-      c.diveActive = true;
-      // hold the destination section's UI/bubbles hidden until the camera
-      // actually stops (onComplete below) instead of cross-fading in while
-      // it's still sinking
-      const toEl = layerRefs.current[toIdx];
-      if (toEl) {
-        toEl.style.opacity = '0';
-        toEl.style.visibility = 'hidden';
-        toEl.style.pointerEvents = 'none';
+    // ---- section logic ----
+    // React's activeIndex follows where the visitor is HEADING (the target),
+    // so the re-render for the next section lands as the move begins — when
+    // the picture is slow — instead of mid-crossing at full speed. The scene's
+    // own section-keyed state follows what is on screen (P).
+    let lastHeading = 0;
+    let lastScreenSection = -1;
+    const applySection = (P, headingP) => {
+      const heading = Math.round(headingP);
+      if (heading !== lastHeading) {
+        lastHeading = heading;
+        setActiveIndex(heading);
       }
-      invalidateLayers();
-      diveTween = gsap.timeline({
-        onComplete: () => {
-          diveActive = false;
-          c.diveActive = false;
-          diveTween = null;
-          // The tween just placed the camera exactly on the destination's
-          // framing. The follower is still carrying whatever progress it had
-          // when the dive started, so hand it the settled scroll position
-          // outright — letting it ease there afterwards would drag the camera
-          // back off the mark it just arrived at.
-          smoothP = rawP;
-          invalidateLayers();
-          const fromEl = layerRefs.current[fromIdx];
-          const toEl2 = layerRefs.current[toIdx];
-          if (fromEl) {
-            gsap.to(fromEl, {
-              opacity: 0,
-              duration: 0.45,
-              ease: 'power2.out',
-              onComplete: () => {
-                fromEl.style.visibility = 'hidden';
-                fromEl.style.pointerEvents = 'none';
-              },
-            });
-          }
-          if (toEl2) {
-            // no separate container fade here — the layer just becomes
-            // visible instantly, and its content (title, content-cloud,
-            // bubbles) is still individually gated at opacity:0/display:none
-            // until setActiveIndex below unblocks their own entrance tweens
-            toEl2.style.opacity = '1';
-            toEl2.style.visibility = 'visible';
-            toEl2.style.pointerEvents = 'auto';
-          }
-          setActiveIndex(toIdx);
-        },
-      });
-      diveTween.to(
-        c,
-        {
-          cameraZ: target.cameraZ,
-          camY: target.camY ?? 0,
-          camFollow: target.camFollow ?? 0.72,
-          duration: DIVE_DURATION,
-          ease: 'power2.inOut',
-        },
-        0,
-      );
-      const creatureDuration = DIVE_DURATION - DIVE_CHARACTER_DELAY;
-      diveTween.to(
-        c.creatures.axolotl,
-        { sx: target.axolotl.sx, sy: target.axolotl.sy, duration: creatureDuration, ease: 'power2.inOut' },
-        DIVE_CHARACTER_DELAY,
-      );
-      diveTween.to(
-        c.creatures.octopus,
-        { sx: target.octopus.sx, sy: target.octopus.sy, duration: creatureDuration, ease: 'power2.inOut' },
-        DIVE_CHARACTER_DELAY,
-      );
-      const [tr, tg, tb] = hexToRgb01(target.envColor ?? DEFAULT_ENV);
-      diveTween.to(
-        c,
-        {
-          envR: tr,
-          envG: tg,
-          envB: tb,
-          stageLight: target.stageLight ?? 0,
-          deepGlow: target.deepGlow ?? 0,
-          duration: DIVE_DURATION,
-          ease: 'power2.inOut',
-        },
-        0,
-      );
-    };
-
-    // ---- raw vs. smoothed scroll progress ----
-    // Wheel input arrives as discrete jumps and the snap tween ramps the scroll
-    // position linearly, so feeding either straight into the camera/creature
-    // lerps painted that stepiness onto the screen. Split the two consumers:
-    //
-    //   rawP     drives section LOGIC (which section is active, when a dive
-    //            fires) — no added latency on any of it.
-    //   smoothP  drives every PIXEL (camera z/y, creature anchors, env tint,
-    //            layer cross-fade) via an exponential follower, so the picture
-    //            lands in the same place a beat later but continuously.
-    //
-    // SMOOTH_K is the follower's stiffness. Now that a gesture arrives as one
-    // continuous eased move, this is insurance rather than the main event —
-    // held stiff (~45ms) so it irons out anything jittery (a scrollbar drag, a
-    // resize) without adding a visible second ease on top of the gesture's own.
-    let rawP = 0;
-    let smoothP = 0;
-    const SMOOTH_K = 22;
-
-    // Lenis + the snap tween both push updates through ScrollTrigger, so these
-    // can be called several times per frame at the same progress (each pass
-    // re-writing opacity/visibility on every section layer). Dedupe on the
-    // actual progress value — identical input means identical output here.
-    // The breakpoint is folded into the key (p is 0..1, so +2 can't collide)
-    // because a mobile↔desktop flip at the same scroll position must still
-    // re-apply with the other STAGE table.
-
-    // ---- section logic: fed the RAW progress ----
-    let lastSection = -1;
-    const applySection = (p) => {
-      const key = mobileRef.current ? p + 2 : p;
-      if (key === lastSection) return;
-      lastSection = key;
-      const P = p * (N - 1); // fractional section index
-      const stage = mobileRef.current ? STAGE_MOBILE : STAGE;
-      const c = scene.controls;
       const ai = Math.round(P);
+      c.inTransit = Math.abs(P - ai) > TRANSIT;
+      const key = mobileRef.current ? ai + 100 : ai;
+      if (key === lastScreenSection) return;
+      lastScreenSection = key;
+      const stage = mobileRef.current ? STAGE_MOBILE : STAGE;
+      const s = stage[STAGE_ORDER[ai]];
       c.activeSection = STAGE_ORDER[ai];
-      // the project lineup's screen anchor + arc shape (breakpoint-aware, so it
-      // comes from here rather than the scene reading STAGE directly) — null
-      // for every section but `work`; createAquarium's orb rig consumes it
-      c.lineupAnchor = stage[STAGE_ORDER[ai]].lineup || null;
-      // same deal for `more`'s social-link cluster and `main`'s in-scene title
-      c.socialAnchor = stage[STAGE_ORDER[ai]].social || null;
-      c.bigTitle = stage[STAGE_ORDER[ai]].bigTitle || null;
-
-      // publish the snapped section index (drives bubble reveal) without
-      // re-rendering on every scroll frame
-      if (ai !== activeRef.current) {
-        const fromIdx = activeRef.current;
-        // direction of travel into the new section — `work` reads it to decide
-        // which end of its project list to land on
-        c.sectionDir = ai > fromIdx ? 1 : -1;
-        const fromId = STAGE_ORDER[fromIdx];
-        const toId = STAGE_ORDER[ai];
-        const toIdx = ai;
-        activeRef.current = ai;
-
-        const isDiveCrossing = DIVE_PAIRS.has(`${fromId}|${toId}`);
-
-        if (isDiveCrossing) {
-          // already committed to (or queued for) this exact destination —
-          // a flicker back onto the same target shouldn't restart anything
-          if (divePendingTarget === toId) return;
-          if (divePendingTimer) clearTimeout(divePendingTimer);
-          if (diveTween) {
-            diveTween.kill();
-            diveTween = null;
-            diveActive = false;
-            c.diveActive = false;
-          }
-          divePendingTarget = toId;
-          divePendingTimer = setTimeout(() => {
-            divePendingTimer = null;
-            beginDive(fromIdx, toIdx);
-          }, DIVE_DEBOUNCE * 1000);
-        } else {
-          // Normal transitions flip `activeIndex` right away, same as always.
-          if (divePendingTimer) {
-            clearTimeout(divePendingTimer);
-            divePendingTimer = null;
-            divePendingTarget = null;
-          }
-          if (diveTween) {
-            diveTween.kill();
-            diveTween = null;
-            diveActive = false;
-            c.diveActive = false;
-            // a killed dive leaves the layers however it had forced them —
-            // hand control back to the progress-driven cross-fade
-            invalidateLayers();
-            applyVisual(smoothP);
-          }
-          setActiveIndex(ai);
-        }
-      }
+      // breakpoint-aware anchors (null outside their section) — createAquarium's
+      // orb rigs and in-scene title consume them
+      c.lineupAnchor = s.lineup || null;
+      c.socialAnchor = s.social || null;
+      c.bigTitle = s.bigTitle || null;
     };
 
-    // ---- everything visible: fed the SMOOTHED progress ----
-    // Last opacity/visibility/pointer-events actually written per layer. The
-    // follower keeps calling this with micro-different values as it converges,
-    // and re-writing an unchanged style still costs a style recalc across all
-    // N layers — so only touch a property when it genuinely changed.
-    const layerStyle = layerRefs.current.map(() => ({ o: '', vis: '', pe: '' }));
-    let lastVisual = -1;
-    // dive handlers below write layer styles directly, behind this cache's
-    // back — they invalidate it so the next pass re-applies from scratch
-    const invalidateLayers = () => {
-      lastVisual = -1;
-      layerStyle.forEach((s) => {
-        s.o = s.vis = s.pe = '';
-      });
-    };
-    const applyVisual = (p) => {
-      const key = mobileRef.current ? p + 2 : p;
-      if (key === lastVisual) return;
-      lastVisual = key;
-      const P = p * (N - 1);
+    // ---- everything visible ----
+    // Last opacity/visibility/pointer-events written per layer: re-writing an
+    // unchanged style still costs a style recalc across all N layers.
+    const layerStyle = layerRefs.current.map(() => ({ o: '', vis: '', pe: '', dr: '' }));
+    let lastP = -1;
+    let lastMobile = null;
+    const applyVisual = (P, item) => {
+      c.projectP = item;
+      if (P === lastP && mobileRef.current === lastMobile) return;
+      lastP = P;
+      lastMobile = mobileRef.current;
       progressRef.current = P;
+
       const i = Math.min(N - 2, Math.max(0, Math.floor(P)));
       const f = P - i;
       const stage = mobileRef.current ? STAGE_MOBILE : STAGE;
-      const a = stage[STAGE_ORDER[i]];
-      const b = stage[STAGE_ORDER[i + 1]];
-      const c = scene.controls;
+      const idA = STAGE_ORDER[i];
+      const idB = STAGE_ORDER[i + 1];
+      const a = stage[idA];
+      const b = stage[idB];
+      const cross = (mobileRef.current ? CROSSINGS_MOBILE : CROSSINGS)[`${idA}|${idB}`] || {};
+      const fc = lerp(smoothstep(f), f, CAM_LINEAR);
 
-      if (!diveActive) {
-        c.cameraZ = lerp(a.cameraZ, b.cameraZ, f);
-        c.camY = lerp(a.camY ?? 0, b.camY ?? 0, f);
-        c.camFollow = lerp(a.camFollow ?? 0.72, b.camFollow ?? 0.72, f);
-        c.creatures.axolotl.sx = lerp(a.axolotl.sx, b.axolotl.sx, f);
-        c.creatures.axolotl.sy = lerp(a.axolotl.sy, b.axolotl.sy, f);
-        c.creatures.octopus.sx = lerp(a.octopus.sx, b.octopus.sx, f);
-        c.creatures.octopus.sy = lerp(a.octopus.sy, b.octopus.sy, f);
-        const [ar, ag, ab] = hexToRgb01(a.envColor ?? DEFAULT_ENV);
-        const [br, bg, bb] = hexToRgb01(b.envColor ?? DEFAULT_ENV);
-        c.envR = lerp(ar, br, f);
-        c.envG = lerp(ag, bg, f);
-        c.envB = lerp(ab, bb, f);
-        c.stageLight = lerp(a.stageLight ?? 0, b.stageLight ?? 0, f);
-        c.deepGlow = lerp(a.deepGlow ?? 0, b.deepGlow ?? 0, f);
-      }
+      c.cameraZ = lerp(a.cameraZ, b.cameraZ, fc);
+      c.camY = lerp(a.camY ?? 0, b.camY ?? 0, fc);
+      c.camFollow = lerp(a.camFollow ?? 0.72, b.camFollow ?? 0.72, fc);
+      const [ar, ag, ab] = hexToRgb01(a.envColor ?? DEFAULT_ENV);
+      const [br, bg, bb] = hexToRgb01(b.envColor ?? DEFAULT_ENV);
+      c.envR = lerp(ar, br, fc);
+      c.envG = lerp(ag, bg, fc);
+      c.envB = lerp(ab, bb, fc);
+      c.stageLight = lerp(a.stageLight ?? 0, b.stageLight ?? 0, fc);
+      c.deepGlow = lerp(a.deepGlow ?? 0, b.deepGlow ?? 0, fc);
 
-      // cross-fade each layer by its distance from the current section index.
-      // Skipped while a dive is in flight — its start/complete handlers below
-      // own the destination layer's visibility instead, so its UI/bubbles only
-      // appear once the camera has actually arrived, not while it's sinking.
-      if (!diveActive) {
-        for (let k = 0; k < layerRefs.current.length; k++) {
-          const el = layerRefs.current[k];
-          if (!el) continue;
-          const o = Math.max(0, 1 - Math.abs(P - k) / 0.5);
-          const s = layerStyle[k] || (layerStyle[k] = { o: '', vis: '', pe: '' });
-          // quantised: the follower's tail produces changes far below what a
-          // compositor can show, and each one would be a fresh style write
-          const os = o.toFixed(3);
-          const vis = o <= 0.001 ? 'hidden' : 'visible';
-          const pe = o > 0.6 ? 'auto' : 'none';
-          if (s.o !== os) el.style.opacity = s.o = os;
-          if (s.vis !== vis) el.style.visibility = s.vis = vis;
-          if (s.pe !== pe) el.style.pointerEvents = s.pe = pe;
+      const win = cross.windows || CREATURE_WINDOW;
+      for (const who of ['axolotl', 'octopus']) {
+        const from = a[who];
+        const to = b[who];
+        const spec = cross[who];
+        const t = windowed(f, (cross.lead || 'axolotl') === who ? win.lead : win.follow);
+        const cc = c.creatures[who];
+        if (spec && spec.via) {
+          let path = _paths.get(spec);
+          if (!path) {
+            path = buildPath([[from.sx, from.sy], ...spec.via, [to.sx, to.sy]]);
+            _paths.set(spec, path);
+          }
+          [cc.sx, cc.sy] = pathAt(path, t);
+        } else {
+          const ctl = spec || {
+            cx: (from.sx + to.sx) / 2,
+            cy: Math.min(from.sy, to.sy) - 0.04, // default: a gentle rise and settle
+          };
+          cc.sx = bez(from.sx, ctl.cx, to.sx, t);
+          cc.sy = bez(from.sy, ctl.cy, to.sy, t);
         }
+        cc.spin = (spec?.spin ?? 0) * Math.PI * 2 * t;
+        const pose = spec?.pose;
+        cc.pitch = pose ? poseAt(pose, f, 'pitch') : 0;
+        cc.tilt = pose ? poseAt(pose, f, 'tilt') : 0;
+        cc.zoom = pose ? poseAt(pose, f, 'zoom') : 1;
+      }
+
+      // each layer: fully in around its own station, out through the middle
+      // of a crossing, drifting with the scroll throughout
+      const vh = window.innerHeight;
+      for (let k = 0; k < layerRefs.current.length; k++) {
+        const el = layerRefs.current[k];
+        if (!el) continue;
+        const d = P - k; // <0: still ahead of us, >0: behind us
+        let o;
+        if (Math.abs(d) >= 1) o = 0;
+        else if (d >= 0) o = 1 - windowed(d, FADE_OUT);
+        else o = windowed(1 + d, FADE_IN);
+        const s = layerStyle[k] || (layerStyle[k] = { o: '', vis: '', pe: '', dr: '' });
+        // quantised: the spring's tail produces changes far below what a
+        // compositor can show, and each one would be a fresh style write
+        const os = o.toFixed(3);
+        const vis = o <= 0.001 ? 'hidden' : 'visible';
+        const pe = o > 0.6 ? 'auto' : 'none';
+        const dr = vis === 'visible' ? `${Math.round(-d * DRIFT * vh)}px` : s.dr;
+        if (s.o !== os) el.style.opacity = s.o = os;
+        if (s.vis !== vis) el.style.visibility = s.vis = vis;
+        if (s.pe !== pe) el.style.pointerEvents = s.pe = pe;
+        if (s.dr !== dr) el.style.setProperty('--drift', (s.dr = dr));
       }
     };
 
-    // The follower itself. Frame-rate independent (exp of dt, not a fixed
-    // per-frame fraction) so it settles identically on 60/90/120Hz panels.
-    let lastMobile = mobileRef.current;
-    const followTick = (time, deltaMS) => {
-      // A breakpoint flip swaps the whole STAGE table under us. It used to be
-      // picked up by the refresh-driven re-apply, but the follower skips
-      // applyVisual entirely once settled — so catch it here, or rotating a
-      // phone while parked on a section would keep the other layout's framing.
-      if (mobileRef.current !== lastMobile) {
-        lastMobile = mobileRef.current;
-        invalidateLayers();
-        applyVisual(smoothP);
-      }
-      if (smoothP === rawP) return;
+    // Frame-rate independent (the spring integrates real dt), on the shared
+    // GSAP ticker so Section/Work loops read this frame's values, not last's.
+    const tick = (time, deltaMS) => {
       const dt = Math.min((deltaMS || 16.7) / 1000, 0.05);
-      smoothP += (rawP - smoothP) * (1 - Math.exp(-SMOOTH_K * dt));
-      // land exactly, or an asymptote leaves the camera parked a hair off the
-      // section's authored framing forever
-      if (Math.abs(rawP - smoothP) < 1e-5) smoothP = rawP;
-      applyVisual(smoothP);
+      const moved = nav.step(dt);
+      if (!moved && lastP !== -1 && mobileRef.current === lastMobile) return;
+      const now = nav.map(nav.x);
+      applySection(now.P, nav.map(nav.target).P);
+      applyVisual(now.P, now.item);
     };
+    gsap.ticker.add(tick);
+    gsap.ticker.lagSmoothing(0);
+    tick(0, 16.7);
 
-    const st = ScrollTrigger.create({
-      trigger: spacerRef.current,
-      start: 'top top',
-      end: 'bottom bottom',
-      // No snap. Gestures now land exactly on a section by construction, so a
-      // snap would have nothing to correct — and it was the source of the
-      // second, separate lurch at the end of every scroll.
-      onUpdate: (self) => {
-        rawP = self.progress;
-        applySection(rawP);
-      },
-    });
-    gsap.ticker.add(followTick);
+    // Hands input over to a piece of UI (the open case study): wheel, touch and
+    // keys go to it natively until released.
+    scene.setScrollLock = (locked) => nav.setLocked(locked);
 
-    // ---- gesture → section ----
-    // navLock holds for the duration of the move so a trackpad's inertia tail
-    // (dozens of wheel events after the flick) can't queue up a stampede of
-    // section jumps — one gesture, one section.
-    let navLock = false;
-    const goToSection = (idx, duration = SECTION_TRAVEL) => {
-      if (navLock || !canScrollRef.current) return;
-      const i = Math.max(0, Math.min(N - 1, idx));
-      const max = document.documentElement.scrollHeight - window.innerHeight;
-      const target = (i / (N - 1)) * max;
-      if (Math.abs(target - lenis.scroll) < 1) return; // already there (top/bottom edge)
-      navLock = true;
-      lenis.scrollTo(target, {
-        duration,
-        easing: easeInOutQuad,
-        lock: true, // ignore stray input mid-flight rather than fighting it
-        onComplete: () => {
-          navLock = false;
-        },
-      });
-    };
-
-    // `work` holds the gesture until its lineup is exhausted: inside that
-    // section a flick steps to the next/previous project, and only a flick made
-    // at the end of the list falls through to the section move. The work UI
-    // registers the stepper (scene.workNav) and answers whether it consumed the
-    // gesture, so all the list logic stays where the list state lives.
-    const stepSection = (dir) => {
-      if (!canScrollRef.current) return;
-      if (STAGE_ORDER[activeRef.current] === 'work' && scene.workNav && !navLock) {
-        if (scene.workNav.step(dir)) return;
-      }
-      goToSection(activeRef.current + dir);
-    };
-
-    // Kept enabled even before the intro settles: preventDefault is what stops
-    // a stray wheel from native-scrolling the page, and the handlers no-op via
-    // canScrollRef until the camera drop finishes.
-    const observer = Observer.create({
-      target: window,
-      type: 'wheel,touch',
-      wheelSpeed: -1, // so onUp means "scrolled down" — GSAP's own section-snap convention
-      tolerance: 10,
-      preventDefault: true,
-      allowClicks: true, // the orbs and the panel's CTA still need their clicks
-      onUp: () => stepSection(1),
-      onDown: () => stepSection(-1),
-    });
-
-    applySection(0);
-    applyVisual(0);
-    ScrollTrigger.refresh();
-    // re-measure once web fonts land (Quedami/Plex/Crimson swap in after first
-    // paint and can change wrapped-text heights) — resize is auto-handled by
-    // ScrollTrigger, but font swaps are not
-    let disposed = false;
-    if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(() => {
-        if (!disposed) ScrollTrigger.refresh();
-      });
-    }
-
-    // Hands the page's scroll over to a piece of UI (the open case study).
-    // Killing the Observer rather than just ignoring its callbacks is the point:
-    // it holds preventDefault on the wheel, so while it lives nothing inside the
-    // panel can scroll natively. Lenis is stopped alongside it so the page
-    // itself can't drift while the panel has the wheel.
-    scene.setScrollLock = (locked) => {
-      if (locked) {
-        observer.disable();
-        lenis.stop();
-      } else {
-        observer.enable();
-        if (canScrollRef.current) lenis.start();
-      }
-    };
-
-    // sidebar navigation hook — same single continuous move as a gesture, just
-    // stretched a little for multi-section jumps so a leap across the whole
-    // tank doesn't have to travel at five times the speed of a normal one
-    scene.scrollToSection = (idx) => {
-      const dist = Math.abs(idx - activeRef.current) || 1;
-      goToSection(idx, Math.min(1.8, SECTION_TRAVEL * (1 + (dist - 1) * 0.22)));
-    };
+    // sidebar / hint / knock navigation
+    scene.scrollToSection = (idx) => nav.toSection(idx);
 
     // dev-only hook so headless tests can drive the scroll
     if (import.meta.env && import.meta.env.DEV) {
       window.__aquaria = {
         scrollToSection: scene.scrollToSection,
-        lenis,
+        nav,
         controls: scene.controls,
         anchors: scene.anchors, // live creature screen anchors — lets tests aim a poke
       };
     }
 
     return () => {
-      disposed = true;
-      st.kill();
-      if (diveTween) diveTween.kill();
-      if (divePendingTimer) clearTimeout(divePendingTimer);
-      gsap.ticker.remove(followTick);
-      gsap.ticker.remove(tickerFn);
-      observer.kill();
-      lenis.destroy();
-      lenisRef.current = null;
+      gsap.ticker.remove(tick);
+      nav.destroy();
+      navRef.current = null;
+      delete scene.nav;
       delete scene.scrollToSection;
       delete scene.setScrollLock;
     };
@@ -553,28 +325,20 @@ export default function Stage({ scene, active, catalog }) {
   // `more` descends into a PALE environment (see choreography's deepGlow), and
   // the fixed DOM chrome — wordmark, corner text — is authored light-on-dark.
   // Mirror the mood onto the body so those few elements can flip to dark ink
-  // there (CSS transitions the change so it rides the camera dive rather than
-  // snapping at the section boundary).
+  // there (CSS transitions the change).
   useEffect(() => {
     const bright = (STAGE[STAGE_ORDER[activeIndex]]?.deepGlow ?? 0) > 0.5;
     document.body.classList.toggle('bright-stage', bright);
     return () => document.body.classList.remove('bright-stage');
   }, [activeIndex]);
 
-  // hold / release scrolling with the intro. The Observer stays alive either
-  // way (it has to keep eating stray wheel events); canScrollRef is what gates
-  // whether a gesture actually moves anything.
+  // hold / release input with the intro
   useEffect(() => {
-    canScrollRef.current = active;
-    const lenis = lenisRef.current;
-    if (!lenis) return;
-    if (active) lenis.start();
-    else lenis.stop();
-  }, [active]);
+    navRef.current?.setEnabled(active);
+  }, [active, scene]);
 
   return (
     <>
-      <div className="scroll-spacer" ref={spacerRef} style={{ height: `${N * 100}vh` }} />
       <div className="stage">
         <div className="wordmark">{WORDMARK}</div>
         {SECTIONS.map((s, k) => (
@@ -587,10 +351,9 @@ export default function Stage({ scene, active, catalog }) {
             }}
           >
             {/* isActive/near rather than the raw activeIndex: with the index,
-                every section re-rendered on every crossing (7 components +
-                their effects, all inside the one frame the transition starts
-                on). These two only flip for the sections actually entering or
-                leaving, so `memo` can skip the rest. */}
+                every section re-rendered on every crossing. These two only flip
+                for the sections actually entering or leaving, so `memo` can
+                skip the rest. */}
             <Section
               scene={scene}
               index={k}

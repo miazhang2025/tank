@@ -142,3 +142,111 @@ export const STAGE_MOBILE = {
 
 /** Section ids in scroll order (mirrors SECTIONS order; used by the scroll rig). */
 export const STAGE_ORDER = ['main', 'about', 'work', 'more'];
+
+/**
+ * How the two leads get from one section's anchors to the next — keyed
+ * 'from|to' in scroll order (scrolling back plays the same path in reverse,
+ * since it's all a function of scroll position).
+ *
+ *   length      how much scroll the crossing takes (1 ≈ 7 mouse-wheel notches).
+ *               Longer journeys get more, so the creatures keep a walking pace.
+ *   lead        which creature sets off first; the other follows a beat behind
+ *               (pick the one on the side they're heading, so they never
+ *               swim through each other)
+ *   windows     optional { lead: [a, b], follow: [a, b] } — the fraction of the
+ *               crossing each creature swims over (default: Stage.jsx's
+ *               CREATURE_WINDOW)
+ *   axolotl / octopus — the path, in the same 0..1 screen fractions as the
+ *               anchors. Either:
+ *                 { cx, cy }   one control point: a simple arc
+ *                 { via: [[sx, sy], …] }  waypoints for a longer route (a
+ *                              smooth spline through them, travelled at an
+ *                              even speed)
+ *               plus optional `spin`: whole turns of the body over the swim
+ *               (negative = the other way). Leave a creature out for a gentle
+ *               default arc.
+ *               Optional `pose`: keyframes [[f, { pitch, tilt, zoom }], …] over
+ *               the crossing's own fraction f (0..1, NOT the creature's swim
+ *               window), eased between keys. pitch = head down (+, radians),
+ *               tilt = lean in the screen plane (+ = counter-clockwise),
+ *               zoom = size multiplier (swimming up to the glass). Missing
+ *               fields are neutral (0 / 0 / 1); start and end on a neutral key.
+ */
+export const CROSSINGS = {
+  'main|about': {
+    length: 1.5,
+    lead: 'octopus',
+    axolotl: { cx: 0.5, cy: 0.72 },
+    octopus: { cx: 0.8, cy: 0.68 },
+  },
+  // the longest swim (right side → lower-left) and the first drop. They look
+  // down, then dive nose-first after the sinking camera, leaning into the turn
+  // — swooping right up to the glass mid-screen as they pass it — and level
+  // out to land in the lower-left corner of the stage.
+  'about|work': {
+    length: 3.6,
+    lead: 'axolotl',
+    axolotl: {
+      via: [[0.57, 0.68], [0.45, 0.56], [0.32, 0.64]],
+      pose: [
+        [0, {}],
+        [0.1, { pitch: 0.35 }], // look down
+        [0.3, { pitch: 0.75, tilt: 0.55, zoom: 1.15 }], // dive, leaning left
+        [0.5, { pitch: 0.45, tilt: 0.35, zoom: 1.6 }], // right up at the glass
+        [0.72, { pitch: 0.2, tilt: 0.12, zoom: 1.1 }],
+        [0.86, {}], // level, landed
+      ],
+    },
+    octopus: {
+      via: [[0.76, 0.68], [0.62, 0.6], [0.48, 0.7]],
+      pose: [
+        [0, {}],
+        [0.17, { pitch: 0.3 }],
+        [0.38, { pitch: 0.7, tilt: 0.5, zoom: 1.1 }],
+        [0.58, { pitch: 0.4, tilt: 0.3, zoom: 1.5 }],
+        [0.78, { pitch: 0.18, tilt: 0.1, zoom: 1.08 }],
+        [0.88, {}],
+      ],
+    },
+  },
+  // down to the bright bed: they lift off out of the lineup's corner, loop
+  // round each other in open water (turning on the spot as they go), then
+  // come down to land
+  'work|more': {
+    length: 3,
+    lead: 'axolotl',
+    windows: { lead: [0.04, 0.84], follow: [0.1, 0.86] },
+    axolotl: {
+      via: [[0.28, 0.62], [0.42, 0.42], [0.34, 0.24], [0.18, 0.3], [0.16, 0.5]],
+      spin: 1,
+    },
+    octopus: {
+      via: [[0.46, 0.68], [0.62, 0.48], [0.56, 0.26], [0.4, 0.3], [0.34, 0.56]],
+      spin: -1,
+    },
+  },
+};
+
+// portrait: the pair stays in the bottom band, so the arcs stay shallow and
+// the loop is tighter (and keeps below the social cluster at sy≈0.34)
+export const CROSSINGS_MOBILE = {
+  'main|about': { length: 1.5, lead: 'octopus' },
+  'about|work': {
+    length: 3.6,
+    lead: 'axolotl',
+    // same dive, smaller swoop: portrait has less room to grow into
+    axolotl: {
+      pose: [[0, {}], [0.1, { pitch: 0.35 }], [0.3, { pitch: 0.75, tilt: 0.45, zoom: 1.1 }], [0.5, { pitch: 0.45, tilt: 0.3, zoom: 1.3 }], [0.72, { pitch: 0.2, tilt: 0.1, zoom: 1.05 }], [0.86, {}]],
+    },
+    octopus: {
+      pose: [[0, {}], [0.17, { pitch: 0.3 }], [0.38, { pitch: 0.7, tilt: 0.4, zoom: 1.08 }], [0.58, { pitch: 0.4, tilt: 0.25, zoom: 1.25 }], [0.78, { pitch: 0.18, tilt: 0.08, zoom: 1.04 }], [0.88, {}]],
+    },
+  },
+  'work|more': {
+    length: 3,
+    lead: 'axolotl',
+    windows: { lead: [0.04, 0.84], follow: [0.1, 0.86] },
+    axolotl: { via: [[0.2, 0.72], [0.3, 0.56], [0.44, 0.62], [0.38, 0.76]], spin: 1 },
+    octopus: { via: [[0.74, 0.72], [0.64, 0.56], [0.52, 0.64], [0.6, 0.78]], spin: -1 },
+  },
+};
