@@ -12,6 +12,59 @@
   },
   "projects": [
     {
+      "id": "snow-day",
+      "title": "Snow Day",
+      "status": "live",
+      "year": 2026,
+      "tagline": "Realtime Snow · WebGPU",
+      "oneLiner": "A whole snow day in your browser, falling for as long as you stay.",
+      "summary": "A snowfield in a browser tab, falling the whole time you're there. Your cursor is a hand. Push snow into banks, leave handprints, press snowmen, ducks and castles out of nine molds, then knock them over and watch them slump back into ordinary snow. All of it is simulated live on the GPU, down to the glints in the crust. Take a photo before you go in. Desktop only; phones stay indoors.",
+      "tags": {
+        "type": [
+          "Interactive",
+          "3D"
+        ],
+        "display": [
+          "Web",
+          "WebGPU",
+          "Simulation",
+          "Live"
+        ]
+      },
+      "cta": "Go Outside",
+      "links": {
+        "site": "https://snowday.crechetank.com"
+      },
+      "sections": {
+        "concept": [
+          "It started as a test: WebGPU, and a weather system for another project. Somewhere along the way it stopped being a test and turned into an afternoon in the snow.",
+          "The molds came from a photo. A few winters ago Mia's dad posted the first snow of 2024: a row of small ducks and snowmen pressed out of molds, lined up on a park bench, two of them in hats. The caption trailed off into an ellipsis. The photo stayed. The ducks in the sandbox are his ducks."
+        ],
+        "design": [
+          "The snow is rendered as seriously as it can be: subsurface scattering, compacted snow turning blue, glints in the crust. The interface is not. Coral and lavender, Cormorant SC over DM Mono, hand-drawn buttons.",
+          "The landing page is the real scene, already loaded, orbiting once every three minutes with snow still falling. A title and one button sit on top. The tutorial is a single line of text floating in the scene, four steps from pushing snow to taking a photo, and it waits until you've actually done each thing."
+        ],
+        "technical": [
+          "Three.js 0.185 with the WebGPU renderer and TSL, native ES modules, three.js loaded from a CDN through an importmap. No build step; a static site on Vercel. Phones and tablets are turned away. Desktops get a capability check, then a measured frame rate on the landing page: under 30fps drops quality first, blocks only if that isn't enough, and keeps an \"enter anyway\" option.",
+          "The snow is a three-level clipmap of 448² heightfields that follows the camera, at 5.8cm, 23cm and 93cm per texel, covering about 416m. Ring addressing means nothing is copied when the window slides; only newly exposed cells are refilled. Each frame a compute pass runs dirty-cell fill, angle-of-repose slumping, deposition, deformation, then lighting. The terrain underneath is a single 1024² map of height and gradient, read through the same interpolation function on CPU and GPU, so the surface you see is the surface you touch. Storing the gradient fixed a quilting artifact with a one-texel period, located with an FFT.",
+          "Molded sculptures are 3D SDF voxel volumes meshed with Surface Nets and rebuilt locally in 24³ chunks, so overhangs hold and nothing checkerboards. New stamps blend softly into old ones; pushed over, they collapse to the angle of repose. Snowfall is up to 90,000 flakes plus 12,000 grains of kicked-up powder, all GPU-compute instanced sprites. Up close, flakes show six-armed dendrites.",
+          "Snow shading ray-marches the heightfield for sky occlusion and sun visibility, with subsurface and forward scattering, blue shift by compaction, strata on cut faces, crumbling on steep edges, and surface glints. The sky dome is procedural, keyframed by time of day; ambient light blends it with an HDRI rotated to match the sun, baked to PMREM; shadows are CSM. Post runs an opaque pre-pass, GTAO, TRAA, godrays, bloom, vignette and corner blur. No MSAA — the glints are shading aliasing, so TAA handles them, with FXAA as fallback. About 2,000 props go through BatchedMesh, with LOD by material: vertex clustering for closed solids like rock, area-based triangle dropping for alpha cards like grass and pine needles. Every upward face collects snow. Python scripts cut 8K Quixel assets to 2–5% of their size, 210MB to 4.5MB; a cold visit is about 18.5MB, with /assets cached immutable for a year."
+        ]
+      },
+      "stack": [
+        "Three.js",
+        "WebGPU",
+        "TSL",
+        "Vercel",
+        "Python",
+        "Quixel"
+      ],
+      "awards": null,
+      "submissions": [],
+      "credits": null,
+      "notes": "Formerly Comrade Noise (comrade-noise.vercel.app); began as a WebGPU test and a weather-system test for another project. Credits unconfirmed. Source is ambiguous on the terrain map: it says both 'stores height and gradient' and 'storing only the gradient' fixed the quilting — written as height + gradient, confirm."
+    },
+    {
       "id": "flaneur",
       "title": "Flâneur",
       "status": "live",

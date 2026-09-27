@@ -42,6 +42,7 @@ const LEGACY_PREVIEWS = {
   'cassette-jury': '/preview/cassette-jury.gif',
   'santa-beer': '/preview/santa-beer.gif',
   flaneur: '/preview/flaneur.gif',
+  'snow-day': '/preview/snow-day.gif',
 };
 
 /**
@@ -60,6 +61,7 @@ const LEGACY_PREVIEWS = {
  * side. `scale` is a nudge for one the automatic box fit sizes wrongly.
  */
 const ORB_MODELS = {
+  'snow-day': { url: '/project%20UI/snow.glb', yaw: Math.PI },
   flaneur: { url: '/project%20UI/flaneur.glb', yaw: Math.PI },
   'cassette-jury': { url: '/project%20UI/jury.glb', yaw: Math.PI },
   // π puts the fish side-on with its eye toward the camera and its head turned
