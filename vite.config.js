@@ -114,27 +114,29 @@ function jsonLd(projects) {
 }
 
 /**
- * A real, readable fallback for anything that does not run JavaScript — which
- * includes a good share of the crawlers that feed AI answer engines. The site
- * itself is a WebGL canvas whose copy is fetched at runtime, so without this a
- * non-executing fetch of the page sees an empty <div id="root">.
+ * The page's own copy, written straight into <div id="root"> at build time so
+ * anything that does not run JavaScript (most crawlers feeding AI answer
+ * engines) gets real, visible HTML — not a <noscript> block, which many
+ * readers skip. The site itself is a WebGL canvas whose copy is fetched at
+ * runtime; without this a non-executing fetch sees an empty #root.
  *
- * This is not cloaking: it is the same content the rendered site shows, and it
- * is hidden from every visitor who does have JavaScript.
+ * React's createRoot() clears #root on its first render, so with JavaScript
+ * the page looks exactly as before; this markup only stands in until then.
+ * Every word here is already on the site (about line, project orb labels,
+ * links, the "Knock on the glass" contact line).
  */
-function noscriptHtml(projects) {
+function staticHtml(projects) {
   const rows = projects
     .map((p) => {
       const meta = [p.year, ...((p.tags && p.tags.type) || [])].filter(Boolean).join(' · ');
       const href = firstLink(p);
+      const line = p.oneLiner || p.tagline;
       return [
-        `<article>`,
-        `<h3>${esc(p.title || p.id)}</h3>`,
-        meta ? `<p>${esc(meta)}</p>` : '',
-        p.tagline ? `<p><em>${esc(p.tagline)}</em></p>` : '',
-        p.summary || p.oneLiner ? `<p>${esc(p.summary || p.oneLiner)}</p>` : '',
-        href ? `<p><a href="${esc(href)}">${esc(p.cta || 'View')}</a></p>` : '',
-        `</article>`,
+        `<li>`,
+        `<h3>${href ? `<a href="${esc(href)}">${esc(p.title || p.id)}</a>` : esc(p.title || p.id)}</h3>`,
+        meta ? `<p class="prerender-meta">${esc(meta)}</p>` : '',
+        line ? `<p>${esc(line)}</p>` : '',
+        `</li>`,
       ].join('');
     })
     .join('');
@@ -142,14 +144,14 @@ function noscriptHtml(projects) {
     .map((s) => `<li><a href="${esc(s.href)}">${esc(s.label)}</a></li>`)
     .join('');
   return [
-    `<main>`,
+    `<main class="prerender">`,
     `<h1>Crèche Tank</h1>`,
     `<p>${esc(studioBlurb())}</p>`,
     `<h2>Work</h2>`,
-    rows,
+    `<ul class="prerender-work">${rows}</ul>`,
     `<h2>Contact</h2>`,
-    `<p>Knock on the glass — <a href="mailto:knockonglass@crechetank.com">knockonglass@crechetank.com</a></p>`,
-    links ? `<ul>${links}</ul>` : '',
+    `<p>Knock on the glass · <a href="mailto:knockonglass@crechetank.com">knockonglass@crechetank.com</a></p>`,
+    links ? `<ul class="prerender-links">${links}</ul>` : '',
     `</main>`,
   ].join('');
 }
@@ -179,7 +181,7 @@ function llmsTxt(projects) {
     if (href) lines.push('', `Link: ${href}`);
     lines.push('');
   }
-  lines.push('## Contact', '', 'Email: knockonglass@crechetank.com');
+  lines.push('## Contact', '', `Website: ${SITE}/`, 'Email: knockonglass@crechetank.com');
   for (const s of SOCIAL) if (s.href && !s.href.startsWith('mailto:')) lines.push(`${s.label}: ${s.href}`);
   lines.push('');
   return lines.join('\n');
@@ -189,7 +191,7 @@ function llmsTxt(projects) {
 function seo() {
   return {
     name: 'creche-seo',
-    transformIndexHtml() {
+    transformIndexHtml(html) {
       const projects = readProjects();
       const blurb = studioBlurb();
       const tags = [
@@ -223,8 +225,11 @@ function seo() {
         children: JSON.stringify(jsonLd(projects)),
         injectTo: 'head',
       });
-      tags.push({ tag: 'noscript', children: noscriptHtml(projects), injectTo: 'body' });
-      return tags;
+      const root = '<div id="root"></div>';
+      if (!html.includes(root)) {
+        console.warn('[seo] empty <div id="root"></div> not found; static copy not injected');
+      }
+      return { html: html.replace(root, `<div id="root">${staticHtml(projects)}</div>`), tags };
     },
     generateBundle() {
       const projects = readProjects();
